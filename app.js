@@ -1,22 +1,21 @@
-/* 預約提醒 · 全部處理只喺瀏覽器進行，冇任何網絡請求。 */
+/* 預約提醒（圖片版）· 圖片同 OCR 只喺瀏覽器進行，唔會上傳病人資料。 */
 (function () {
   "use strict";
 
   var DEFAULT_TEMPLATE = "{姓名}你好，提提你預約咗 {時間} 嚟安豐中醫覆診。如需更改，請回覆此訊息。";
-  var PREVIEW_LIMIT = 8;
+  var ALLOWED_TYPES = { "image/jpeg": true, "image/png": true };
+  var ALLOWED_EXT = /\.(jpe?g|png)$/i;
 
-  var NAME_HEADERS = ["姓名", "病人姓名", "病人名稱", "名稱", "name", "patient", "patientname", "patient name", "full name", "fullname"];
-  var PHONE_HEADERS = ["電話", "電話號碼", "聯絡電話", "手機", "手機號碼", "phone", "phonenumber", "phone number", "mobile", "mobile number", "tel", "telephone", "contact"];
-  var TIME_HEADERS = ["預約時間", "時間", "預約日期", "預約日期時間", "time", "appointment", "appointmenttime", "appointment time", "datetime", "date time", "date"];
-
-  var fileInput = document.getElementById("csv-file");
+  var fileInput = document.getElementById("image-files");
   var drop = document.getElementById("drop");
   var dropTitle = document.getElementById("drop-title");
   var uploadMsg = document.getElementById("upload-msg");
+  var thumbList = document.getElementById("thumb-list");
   var preview = document.getElementById("preview");
   var previewTitle = document.getElementById("preview-title");
   var previewBody = document.querySelector("#preview-table tbody");
   var previewMore = document.getElementById("preview-more");
+  var addRowBtn = document.getElementById("add-row");
   var templateEl = document.getElementById("template");
   var generateBtn = document.getElementById("generate");
   var statusEl = document.getElementById("status");
@@ -24,118 +23,281 @@
   var cardsEl = document.getElementById("cards");
   var copyAllBtn = document.getElementById("copy-all");
 
+  /** @type {{name:string, phone:string, time:string, source:string}[]} */
   var patients = [];
   var generated = [];
+  var ocrWorker = null;
+  var ocrReady = null;
+  var objectUrls = [];
 
   templateEl.value = DEFAULT_TEMPLATE;
 
-  /* ---------- CSV parsing ---------- */
+  /* ---------- OCR (local Tesseract.js) ---------- */
 
-  function parseCSV(text, delimiter) {
-    var rows = [], row = [], field = "", inQuotes = false, i, c;
-    for (i = 0; i < text.length; i++) {
-      c = text[i];
-      if (inQuotes) {
-        if (c === '"') {
-          if (text[i + 1] === '"') { field += '"'; i++; }
-          else { inQuotes = false; }
-        } else {
-          field += c;
-        }
-      } else if (c === '"') {
-        inQuotes = true;
-      } else if (c === delimiter) {
-        row.push(field); field = "";
-      } else if (c === "\n" || c === "\r") {
-        if (c === "\r" && text[i + 1] === "\n") i++;
-        row.push(field); rows.push(row);
-        row = []; field = "";
-      } else {
-        field += c;
+  function ensureWorker() {
+    if (ocrReady) return ocrReady;
+    if (typeof Tesseract === "undefined") {
+      return Promise.reject(new Error("找不到本地 OCR 程式庫。"));
+    }
+    var ready = window.ocrServiceWorkerReady || Promise.resolve();
+    ocrReady = ready.then(function () {
+      return Tesseract.createWorker("chi_tra+eng", 1, {
+        workerPath: "tesseract/worker.min.js",
+        langPath: "tesseract/lang",
+        corePath: "tesseract/tesseract-core-simd-lstm.wasm.js",
+        logger: function () { /* quiet */ }
+      });
+    }).then(function (worker) {
+      ocrWorker = worker;
+      return worker;
+    });
+    return ocrReady;
+  }
+
+  function revokeUrls() {
+    objectUrls.forEach(function (u) {
+      try { URL.revokeObjectURL(u); } catch (e) { /* ignore */ }
+    });
+    objectUrls = [];
+  }
+
+  /* ---------- Text parsing from OCR ---------- */
+
+  function collapseCjkSpaces(t) {
+    var s = String(t || "");
+    // OCR often inserts spaces between Chinese characters — remove them.
+    var prev;
+    do {
+      prev = s;
+      s = s.replace(/([\u4e00-\u9fff])[ \t]+(?=[\u4e00-\u9fff（(])/g, "$1");
+      s = s.replace(/([）)])[ \t]+(?=[\u4e00-\u9fff])/g, "$1");
+      s = s.replace(/([\u4e00-\u9fff])[ \t]+(?=[0-9A-Za-z])/g, "$1");
+      s = s.replace(/([0-9A-Za-z])[ \t]+(?=[\u4e00-\u9fff])/g, "$1");
+    } while (s !== prev);
+    return s;
+  }
+
+  function cleanText(t) {
+    return collapseCjkSpaces(String(t || ""))
+      .replace(/\r/g, "\n")
+      .replace(/[ \t\u00a0]+/g, " ")
+      .replace(/[﹕：:﹒．]/g, "：")
+      .replace(/[﹙（]/g, "（")
+      .replace(/[﹚）]/g, "）")
+      .replace(/[‧·]/g, "·")
+      .trim();
+  }
+
+  function normalizePhone(raw) {
+    var s = String(raw || "").replace(/[^0-9+]/g, "");
+    if (!s) return "";
+    // Reject mashed date-like digit runs (e.g. OCR of 2026年12月14日)
+    if (/^20\d{8,}$/.test(s)) return "";
+    // Keep common HK 8-digit with optional leading +852
+    if (/^(\+?852)?\d{8}$/.test(s)) {
+      var d = s.replace(/^\+?852/, "");
+      return d.slice(0, 4) + " " + d.slice(4);
+    }
+    if (s.length >= 8 && s.length <= 11) return s;
+    return "";
+  }
+
+  function tidyName(s) {
+    s = String(s || "")
+      .replace(/^[\s\|｜\-_—–·‧.．﹒﹍﹏￣¯]+/, "")
+      .replace(/[\s\|｜\-_—–·‧.．﹒]+$/, "")
+      .replace(/[\(（]\s*/g, "（")
+      .replace(/\s*[\)）]/g, "）")
+      .trim();
+    // Collapse spaces for Chinese names; keep spaces for Latin names
+    if (/[\u4e00-\u9fff]/.test(s)) s = s.replace(/\s+/g, "");
+    else s = s.replace(/\s+/g, " ");
+    return s;
+  }
+
+  function tidyTime(s) {
+    return String(s || "")
+      .replace(/[：]/g, ":")
+      .replace(/[年月]/g, function (ch) { return ch === "年" || ch === "月" ? ch : ch; })
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function looksLikeName(s) {
+    s = tidyName(s);
+    if (!s || s.length > 40) return false;
+    if (/\d{4}/.test(s)) return false;
+    if (/^(姓名|電話|預約|時間|日期|病人|示例資料|EXAMPLE)/i.test(s)) return false;
+    if (/^[\u4e00-\u9fff]{2,8}(（[^）]*）)?$/.test(s)) return true;
+    if (/^[A-Za-z][A-Za-z .'-]{1,30}$/.test(s)) return true;
+    if (/[\u4e00-\u9fff]{2,}/.test(s) && s.length <= 24) return true;
+    return false;
+  }
+
+  function extractLabeled(text) {
+    var name = "", phone = "", time = "";
+    var nameM = text.match(/(?:病人姓名|姓名|名稱|Name)\s*[:：﹒．.]?\s*([^\n]+)/i);
+    if (nameM) name = tidyName(nameM[1].replace(/[|｜].*$/, ""));
+
+    var phoneM = text.match(/(?:電話號碼|聯絡電話|手機號碼|電話|Phone|Tel|Mobile)\s*[:：]?\s*([^\n]+)/i);
+    if (phoneM) phone = normalizePhone(phoneM[1]);
+
+    var timeM = text.match(/(?:預約日期時間|預約時間|預約日期|日期時間|時間|日期|Appointment|Date\s*\/?\s*Time|Date|Time)\s*[:：]?\s*([^\n]+)/i);
+    if (timeM) time = tidyTime(timeM[1].replace(/[|｜].*$/, ""));
+
+    return { name: name, phone: phone, time: time };
+  }
+
+  function extractPhones(text) {
+    var found = [];
+    var re = /(?:\+?852[\s-]?)?(?:\d{4}[\s-]?\d{4}|\d{8})/g;
+    var m;
+    while ((m = re.exec(text)) !== null) {
+      var p = normalizePhone(m[0]);
+      if (p && found.indexOf(p) === -1) found.push(p);
+    }
+    return found;
+  }
+
+  function extractTimes(text) {
+    var found = [];
+    var patterns = [
+      /\d{4}[年\/-]\d{1,2}[月\/-]\d{1,2}日?(?:\s*[上下]午)?\s*\d{1,2}[:：]\d{2}/g,
+      /\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}\s+\d{1,2}[:：]\d{2}/g,
+      /\d{4}-\d{2}-\d{2}\s+\d{1,2}[:：]\d{2}/g
+    ];
+    patterns.forEach(function (re) {
+      var m;
+      re.lastIndex = 0;
+      while ((m = re.exec(text)) !== null) {
+        var t = m[0].replace(/：/g, ":").trim();
+        if (found.indexOf(t) === -1) found.push(t);
+      }
+    });
+    return found;
+  }
+
+  function parsePatientsFromOcr(rawText, sourceName) {
+    var text = cleanText(rawText);
+    var list = [];
+
+    var labeled = extractLabeled(text);
+    if (labeled.name) labeled.name = tidyName(labeled.name);
+    if (labeled.time) labeled.time = tidyTime(labeled.time);
+
+    var labeledOk = !!(labeled.name || labeled.phone || labeled.time);
+    if (labeledOk && (looksLikeName(labeled.name) || labeled.phone || labeled.time)) {
+      list.push({
+        name: labeled.name || "",
+        phone: labeled.phone || "",
+        time: labeled.time || "",
+        source: sourceName
+      });
+    }
+
+    var lines = text.split("\n").map(function (l) { return l.trim(); }).filter(Boolean);
+    var phones = extractPhones(text);
+    var times = extractTimes(text);
+    var names = [];
+    var lineRows = [];
+
+    lines.forEach(function (line) {
+      if (/示例資料|EXAMPLE|預約名單|診前預約卡|非真實|EXAMPLE DATA/i.test(line)) return;
+      if (/^(姓名|電話|預約時間)(\s|$)/.test(line) && !/（/.test(line)) return;
+
+      var pInLine = extractPhones(line)[0] || "";
+      var tInLine = extractTimes(line)[0] || "";
+      var maybeName = line
+        .replace(/(?:病人姓名|姓名|電話號碼|聯絡電話|電話|預約時間|時間|日期)\s*[:：]?\s*/gi, " ")
+        .replace(/(?:\+?852[\s-]?)?(?:\d{4}[\s-]?\d{4}|\d{8})/g, " ")
+        .replace(/\d{4}[年\/\-]\d{1,2}[月\/\-]\d{1,2}日?(?:\s*[上下]午)?\s*\d{1,2}[:：]\d{2}/g, " ")
+        .replace(/\d{1,2}[\/.\-]\d{1,2}[\/.\-]\d{2,4}\s+\d{1,2}[:：]\d{2}/g, " ")
+        .replace(/\d{4}-\d{2}-\d{2}\s+\d{1,2}[:：]\d{2}/g, " ")
+        .replace(/[|｜]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      if (looksLikeName(maybeName) && (pInLine || tInLine)) {
+        lineRows.push({ name: tidyName(maybeName), phone: pInLine, time: tidyTime(tInLine), source: sourceName });
+      } else if (looksLikeName(maybeName)) {
+        if (names.indexOf(maybeName) === -1) names.push(maybeName);
+      }
+    });
+
+    if (lineRows.length >= 2) {
+      list = lineRows;
+    } else if (list.length <= 1 && names.length >= 2) {
+      var rebuilt = [];
+      var n2 = Math.max(names.length, phones.length, times.length);
+      for (var j = 0; j < n2; j++) {
+        rebuilt.push({
+          name: names[j] || "",
+          phone: phones[j] || "",
+          time: times[j] || "",
+          source: sourceName
+        });
+      }
+      list = rebuilt;
+    } else if (!list.length && lineRows.length === 1) {
+      list = lineRows;
+    } else if (!list.length) {
+      var n = Math.max(names.length, phones.length, times.length);
+      for (var i = 0; i < n; i++) {
+        list.push({
+          name: names[i] || "",
+          phone: phones[i] || "",
+          time: times[i] || "",
+          source: sourceName
+        });
       }
     }
-    if (field !== "" || row.length) { row.push(field); rows.push(row); }
-    return rows;
-  }
 
-  function detectDelimiter(text) {
-    var firstLine = text.split(/\r?\n/).filter(function (l) { return l.trim() !== ""; })[0] || "";
-    var candidates = [",", "\t", ";", "，"];
-    var best = ",", bestCount = -1;
-    candidates.forEach(function (d) {
-      var n = firstLine.split(d).length - 1;
-      if (n > bestCount) { bestCount = n; best = d; }
+    list = dedupePatients(list);
+    list = list.filter(function (p) {
+      return (p.name && p.name.trim()) || (p.phone && p.phone.trim()) || (p.time && p.time.trim());
     });
-    return best;
-  }
 
-  function normHeader(h) {
-    return String(h || "")
-      .replace(/^\uFEFF/, "")
-      .replace(/[\s_\-]+/g, " ")
-      .replace(/[：:]/g, "")
-      .trim()
-      .toLowerCase();
-  }
-
-  function findColumn(headers, aliases) {
-    var norm = aliases.map(normHeader);
-    for (var i = 0; i < headers.length; i++) {
-      if (norm.indexOf(normHeader(headers[i])) !== -1) return i;
+    if (!list.length) {
+      list.push({ name: "", phone: "", time: "", source: sourceName });
     }
-    return -1;
+
+    return { patients: list, raw: text };
   }
 
-  function decodeBytes(buf) {
-    var bytes = new Uint8Array(buf);
-    if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
-    if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
-    try {
-      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch (e) {
-      // Excel on Chinese Windows often saves CSV as Big5
-      try { return new TextDecoder("big5").decode(bytes); }
-      catch (e2) { return new TextDecoder("utf-8").decode(bytes); }
-    }
-  }
-
-  function cleanCell(v) {
-    return String(v == null ? "" : v).replace(/\u00a0/g, " ").trim();
-  }
-
-  function buildPatients(text) {
-    text = text.replace(/^\uFEFF/, "");
-    var rows = parseCSV(text, detectDelimiter(text)).filter(function (r) {
-      return r.some(function (c) { return cleanCell(c) !== ""; });
+  function dedupePatients(list) {
+    var out = [];
+    list.forEach(function (p) {
+      var phone = (p.phone || "").replace(/\s+/g, "");
+      var timeDigits = (p.time || "").replace(/\D/g, "");
+      var merged = false;
+      for (var i = 0; i < out.length; i++) {
+        var q = out[i];
+        var qPhone = (q.phone || "").replace(/\s+/g, "");
+        var qTimeDigits = (q.time || "").replace(/\D/g, "");
+        var samePhone = phone && qPhone && phone === qPhone;
+        var timeOverlap = timeDigits && qTimeDigits &&
+          (timeDigits.indexOf(qTimeDigits) !== -1 || qTimeDigits.indexOf(timeDigits) !== -1);
+        var sameName = p.name && q.name && p.name === q.name;
+        if ((sameName && (samePhone || timeOverlap)) || (samePhone && timeOverlap)) {
+          if ((p.name || "").length > (q.name || "").length) q.name = p.name;
+          if ((p.phone || "").length > (q.phone || "").length) q.phone = p.phone;
+          if ((p.time || "").length > (q.time || "").length) q.time = p.time;
+          merged = true;
+          break;
+        }
+      }
+      if (merged) return;
+      if (!p.name && !p.phone && p.time) {
+        var frag = p.time.replace(/\D/g, "");
+        var covered = out.some(function (q) {
+          var qd = (q.time || "").replace(/\D/g, "");
+          return qd && frag && qd.indexOf(frag) !== -1;
+        });
+        if (covered) return;
+      }
+      out.push({ name: p.name || "", phone: p.phone || "", time: p.time || "", source: p.source || "" });
     });
-    if (!rows.length) return { error: "個檔案係空嘅，搵唔到任何資料。" };
-
-    var headers = rows[0];
-    var iName = findColumn(headers, NAME_HEADERS);
-    var iPhone = findColumn(headers, PHONE_HEADERS);
-    var iTime = findColumn(headers, TIME_HEADERS);
-    var missing = [];
-    if (iName === -1) missing.push("病人姓名（姓名／病人姓名／name）");
-    if (iPhone === -1) missing.push("電話（電話／電話號碼／phone）");
-    if (iTime === -1) missing.push("預約時間（預約時間／時間／time／appointment）");
-    if (missing.length) {
-      var found = headers.map(cleanCell).filter(Boolean).join("、") || "（冇）";
-      return { error: "CSV 缺少欄位：" + missing.join("；") + "。檔案第一行搵到嘅欄位係：" + found + "。請檢查第一行係咪欄位名。" };
-    }
-
-    var list = [], skipped = [];
-    for (var r = 1; r < rows.length; r++) {
-      var p = {
-        line: r + 1,
-        name: cleanCell(rows[r][iName]),
-        phone: cleanCell(rows[r][iPhone]),
-        time: cleanCell(rows[r][iTime])
-      };
-      if (!p.name && !p.time) { skipped.push(p.line); continue; }
-      list.push(p);
-    }
-    if (!list.length) return { error: "搵到欄位，但冇任何病人資料行。" };
-    return { patients: list, skipped: skipped, headers: { name: cleanCell(headers[iName]), phone: cleanCell(headers[iPhone]), time: cleanCell(headers[iTime]) } };
+    return out;
   }
 
   /* ---------- UI helpers ---------- */
@@ -153,54 +315,188 @@
     statusEl.className = "status";
   }
 
-  function renderPreview(res) {
-    previewBody.textContent = "";
-    res.patients.slice(0, PREVIEW_LIMIT).forEach(function (p, i) {
-      var tr = document.createElement("tr");
-      [String(i + 1), p.name || "（冇姓名）", p.phone || "（冇電話）", p.time || "（冇時間）"].forEach(function (v, j) {
-        var td = document.createElement("td");
-        td.textContent = v;
-        if (j === 0) td.className = "num";
-        tr.appendChild(td);
+  function syncPatientsFromTable() {
+    var rows = previewBody.querySelectorAll("tr");
+    patients = [];
+    Array.prototype.forEach.call(rows, function (tr) {
+      var inputs = tr.querySelectorAll("input.cell");
+      if (inputs.length < 3) return;
+      patients.push({
+        name: inputs[0].value.trim(),
+        phone: inputs[1].value.trim(),
+        time: inputs[2].value.trim(),
+        source: (tr.getAttribute("data-source") || "").trim()
       });
-      previewBody.appendChild(tr);
     });
-    previewTitle.textContent = "已讀取 " + res.patients.length + " 位病人" + (res.patients.length > PREVIEW_LIMIT ? "（預覽頭 " + PREVIEW_LIMIT + " 位）" : "");
-    previewMore.textContent = res.patients.length > PREVIEW_LIMIT ? "仲有 " + (res.patients.length - PREVIEW_LIMIT) + " 位未顯示，產生訊息時會全部處理。" : "";
+  }
+
+  function makeRow(p, index) {
+    var tr = document.createElement("tr");
+    tr.setAttribute("data-source", p.source || "");
+
+    var tdNum = document.createElement("td");
+    tdNum.className = "num";
+    tdNum.textContent = String(index + 1);
+
+    function cellInput(val, aria) {
+      var td = document.createElement("td");
+      var input = document.createElement("input");
+      input.type = "text";
+      input.className = "cell";
+      input.value = val || "";
+      input.setAttribute("aria-label", aria);
+      input.addEventListener("input", function () {
+        clearResults();
+        syncPatientsFromTable();
+        renumber();
+      });
+      td.appendChild(input);
+      return td;
+    }
+
+    var tdSource = document.createElement("td");
+    tdSource.className = "source";
+    tdSource.textContent = p.source || "—";
+    tdSource.title = p.source || "";
+
+    var tdAct = document.createElement("td");
+    var rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "row-remove";
+    rm.textContent = "刪除";
+    rm.setAttribute("aria-label", "刪除此行");
+    rm.addEventListener("click", function () {
+      tr.remove();
+      clearResults();
+      syncPatientsFromTable();
+      renumber();
+      previewTitle.textContent = "已辨識／編輯 " + patients.length + " 位病人（可改正）";
+      if (!patients.length) {
+        preview.hidden = true;
+        setMsg(uploadMsg, "表格已清空。請再上載圖片，或者撳「加一行」手動輸入。", "warn");
+      }
+    });
+    tdAct.appendChild(rm);
+
+    tr.appendChild(tdNum);
+    tr.appendChild(cellInput(p.name, "病人姓名"));
+    tr.appendChild(cellInput(p.phone, "電話"));
+    tr.appendChild(cellInput(p.time, "預約時間"));
+    tr.appendChild(tdSource);
+    tr.appendChild(tdAct);
+    return tr;
+  }
+
+  function renumber() {
+    Array.prototype.forEach.call(previewBody.querySelectorAll("tr"), function (tr, i) {
+      var num = tr.querySelector("td.num");
+      if (num) num.textContent = String(i + 1);
+    });
+    syncPatientsFromTable();
+  }
+
+  function renderTable(list) {
+    previewBody.textContent = "";
+    list.forEach(function (p, i) {
+      previewBody.appendChild(makeRow(p, i));
+    });
+    patients = list.slice();
+    previewTitle.textContent = "已辨識／編輯 " + list.length + " 位病人（可改正）";
+    previewMore.textContent = "OCR 可能有錯字，請對照圖片改正後先產生訊息。";
     preview.hidden = false;
   }
 
-  function handleFile(file) {
-    if (!file) return;
+  function isAllowedImage(file) {
+    if (ALLOWED_TYPES[file.type]) return true;
+    if (!file.type && ALLOWED_EXT.test(file.name)) return true;
+    return false;
+  }
+
+  function showThumbs(files) {
+    revokeUrls();
+    thumbList.textContent = "";
+    if (!files.length) {
+      thumbList.hidden = true;
+      return;
+    }
+    files.forEach(function (file) {
+      var wrap = document.createElement("div");
+      wrap.className = "thumb-wrap";
+      var img = document.createElement("img");
+      img.className = "thumb";
+      img.alt = file.name;
+      var url = URL.createObjectURL(file);
+      objectUrls.push(url);
+      img.src = url;
+      var cap = document.createElement("span");
+      cap.className = "thumb-name";
+      cap.textContent = file.name;
+      wrap.appendChild(img);
+      wrap.appendChild(cap);
+      thumbList.appendChild(wrap);
+    });
+    thumbList.hidden = false;
+  }
+
+  async function handleFiles(fileList) {
+    var incoming = Array.prototype.slice.call(fileList || []);
+    if (!incoming.length) return;
+
     clearResults();
     preview.hidden = true;
     patients = [];
-    dropTitle.textContent = "已揀：" + file.name;
-    if (!/\.csv$/i.test(file.name) && !/csv|text/i.test(file.type || "")) {
-      setMsg(uploadMsg, "請上載 CSV 檔（.csv）。如果係 Excel 檔（.xlsx），請先喺 Excel「另存新檔」揀 CSV 格式。", "error");
+
+    var rejected = [];
+    var accepted = [];
+    incoming.forEach(function (f) {
+      if (isAllowedImage(f)) accepted.push(f);
+      else rejected.push(f.name || "未知檔案");
+    });
+
+    if (rejected.length) {
+      setMsg(uploadMsg, "以下檔案唔係 JPEG／PNG，已略過：" + rejected.join("、") + "。請只上載 .jpg／.jpeg／.png。", "error");
+    }
+    if (!accepted.length) {
+      dropTitle.textContent = "撳呢度揀一張或多張圖片，或者拖入嚟";
+      showThumbs([]);
+      if (!rejected.length) setMsg(uploadMsg, "冇揀到圖片。", "error");
       return;
     }
-    var reader = new FileReader();
-    reader.onerror = function () { setMsg(uploadMsg, "讀取檔案失敗，請再試一次。", "error"); };
-    reader.onload = function () {
-      var res = buildPatients(decodeBytes(reader.result));
-      if (res.error) {
-        setMsg(uploadMsg, res.error, "error");
-        return;
+
+    dropTitle.textContent = "已揀 " + accepted.length + " 張圖片";
+    showThumbs(accepted);
+    generateBtn.disabled = true;
+    setMsg(uploadMsg, "正在本機辨識文字（第 1／" + accepted.length + " 張）…", "warn");
+
+    var allPatients = [];
+    var ocrNotes = [];
+
+    try {
+      await ensureWorker();
+      for (var i = 0; i < accepted.length; i++) {
+        setMsg(uploadMsg, "正在本機辨識文字（第 " + (i + 1) + "／" + accepted.length + " 張）：" + accepted[i].name + "…", "warn");
+        var result = await ocrWorker.recognize(accepted[i]);
+        var text = (result && result.data && result.data.text) || "";
+        var parsed = parsePatientsFromOcr(text, accepted[i].name);
+        if (!text.trim()) {
+          ocrNotes.push(accepted[i].name + " 讀唔到文字");
+        } else if (parsed.patients.length === 1 && !parsed.patients[0].name && !parsed.patients[0].phone) {
+          ocrNotes.push(accepted[i].name + " 辨識唔完整");
+        }
+        parsed.patients.forEach(function (p) { allPatients.push(p); });
       }
-      patients = res.patients;
-      renderPreview(res);
-      var notes = [];
-      var noPhone = patients.filter(function (p) { return !p.phone; }).length;
-      var noName = patients.filter(function (p) { return !p.name; }).length;
-      var noTime = patients.filter(function (p) { return !p.time; }).length;
-      if (noPhone) notes.push(noPhone + " 位冇電話");
-      if (noName) notes.push(noName + " 位冇姓名");
-      if (noTime) notes.push(noTime + " 位冇預約時間");
-      if (res.skipped.length) notes.push("略過 " + res.skipped.length + " 行空白資料");
-      setMsg(uploadMsg, "讀取成功：識別到「" + res.headers.name + "」、「" + res.headers.phone + "」、「" + res.headers.time + "」三欄，共 " + patients.length + " 位病人。" + (notes.length ? "注意：" + notes.join("，") + "。" : ""), notes.length ? "warn" : "ok");
-    };
-    reader.readAsArrayBuffer(file);
+
+      renderTable(allPatients);
+      var msg = "辨識完成：共 " + allPatients.length + " 行。請核對表格後先產生訊息。";
+      if (ocrNotes.length) msg += " 注意：" + ocrNotes.join("；") + "。";
+      setMsg(uploadMsg, msg, ocrNotes.length ? "warn" : "ok");
+    } catch (err) {
+      console.error(err);
+      setMsg(uploadMsg, "本機辨識失敗：" + (err && err.message ? err.message : String(err)) + "。你可以撳「加一行」手動輸入。", "error");
+      renderTable([{ name: "", phone: "", time: "", source: "" }]);
+    } finally {
+      generateBtn.disabled = false;
+    }
   }
 
   /* ---------- Template ---------- */
@@ -228,6 +524,14 @@
     clearResults();
   });
   templateEl.addEventListener("input", clearResults);
+
+  addRowBtn.addEventListener("click", function () {
+    preview.hidden = false;
+    previewBody.appendChild(makeRow({ name: "", phone: "", time: "", source: "手動" }, previewBody.children.length));
+    syncPatientsFromTable();
+    previewTitle.textContent = "已辨識／編輯 " + patients.length + " 位病人（可改正）";
+    clearResults();
+  });
 
   /* ---------- Clipboard ---------- */
 
@@ -265,8 +569,10 @@
 
   function generate() {
     clearResults();
-    if (!patients.length) {
-      statusEl.textContent = "請先喺第一步上載預約名單 CSV。";
+    syncPatientsFromTable();
+    var usable = patients.filter(function (p) { return p.name || p.time; });
+    if (!usable.length) {
+      statusEl.textContent = "請先喺第一步上載 JPEG／PNG，或者喺表格填寫病人資料。";
       statusEl.className = "status error";
       drop.scrollIntoView({ behavior: "smooth", block: "center" });
       return;
@@ -282,7 +588,7 @@
     if (!NAME_TOKEN.test(tpl)) warnings.push("範本冇 {姓名}");
     if (!TIME_TOKEN.test(tpl)) warnings.push("範本冇 {時間}");
 
-    generated = patients.map(function (p) {
+    generated = usable.map(function (p) {
       return { patient: p, text: fillTemplate(tpl, p) };
     });
 
@@ -290,7 +596,6 @@
       var p = g.patient;
       var card = document.createElement("article");
       card.className = "msg-card";
-      card.setAttribute("data-index", String(i));
 
       var meta = document.createElement("p");
       meta.className = "meta";
@@ -351,7 +656,9 @@
 
   /* ---------- Upload wiring ---------- */
 
-  fileInput.addEventListener("change", function () { handleFile(fileInput.files && fileInput.files[0]); });
+  fileInput.addEventListener("change", function () {
+    handleFiles(fileInput.files);
+  });
   ["dragenter", "dragover"].forEach(function (ev) {
     drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add("over"); });
   });
@@ -359,10 +666,9 @@
     drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove("over"); });
   });
   drop.addEventListener("drop", function (e) {
-    var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (f) handleFile(f);
+    var files = e.dataTransfer && e.dataTransfer.files;
+    if (files && files.length) handleFiles(files);
   });
-  // Prevent dropping a file elsewhere from navigating away
   ["dragover", "drop"].forEach(function (ev) {
     window.addEventListener(ev, function (e) { if (!drop.contains(e.target)) e.preventDefault(); });
   });

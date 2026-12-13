@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob: 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; form-action 'none'; base-uri 'none'">
   <meta name="theme-color" content="#f4efe6">
   <title>預約提醒 · 安豐中醫</title>
   <link rel="stylesheet" href="styles.css">
@@ -14,35 +14,46 @@
     <header class="masthead">
       <p class="eyebrow">安豐中醫 · 診前準備</p>
       <h1>預約提醒</h1>
-      <p class="for-whom">上載預約名單，產生每個病人嘅 WhatsApp 提醒訊息。所有資料只喺你部機嘅瀏覽器處理，唔會傳去任何伺服器。</p>
+      <p class="for-whom">上載預約截圖（JPEG／PNG），喺瀏覽器讀取病人姓名、電話同預約時間，再產生 WhatsApp 提醒訊息。所有圖片同資料只喺你部機處理，唔會傳去任何伺服器。</p>
     </header>
 
-    <!-- 1. Upload -->
+    <!-- 1. Upload images -->
     <section class="panel upload-panel" aria-labelledby="step1-title">
       <p class="step-label">第一步</p>
-      <h2 id="step1-title">上載預約名單（CSV）</h2>
-      <p class="lead">CSV 要有三欄：病人姓名、電話、預約時間。第一行係欄位名。</p>
+      <h2 id="step1-title">上載預約截圖</h2>
+      <p class="lead">支援一張或多張 JPEG／PNG。相入面應清楚顯示病人姓名、電話同預約日期時間。辨識後可喺表格改正。</p>
 
-      <label class="drop" id="drop" for="csv-file">
-        <input type="file" id="csv-file" accept=".csv,text/csv,text/plain" aria-describedby="upload-hint">
-        <span class="drop-title" id="drop-title">撳呢度揀 CSV 檔，或者將檔案拖入嚟</span>
-        <span class="drop-hint" id="upload-hint">支援欄位名：姓名／病人姓名／name、電話／電話號碼／phone、預約時間／時間／time／appointment</span>
+      <label class="drop" id="drop" for="image-files">
+        <input type="file" id="image-files" accept="image/jpeg,image/png,.jpg,.jpeg,.png" multiple aria-describedby="upload-hint">
+        <span class="drop-title" id="drop-title">撳呢度揀一張或多張圖片，或者拖入嚟</span>
+        <span class="drop-hint" id="upload-hint">只接受 JPEG／PNG。辨識用本地 OCR，圖片唔會上傳。</span>
       </label>
 
+      <div class="thumb-list" id="thumb-list" hidden></div>
       <p class="msg" id="upload-msg" role="status" aria-live="polite"></p>
 
       <div class="preview" id="preview" hidden>
-        <p class="preview-title" id="preview-title"></p>
+        <div class="preview-head">
+          <p class="preview-title" id="preview-title"></p>
+          <button type="button" class="chip" id="add-row">加一行</button>
+        </div>
         <div class="table-scroll">
-          <table class="rows" id="preview-table">
-            <thead><tr><th>#</th><th>病人姓名</th><th>電話</th><th>預約時間</th></tr></thead>
+          <table class="rows editable" id="preview-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>病人姓名</th>
+                <th>電話</th>
+                <th>預約時間</th>
+                <th>來源</th>
+                <th></th>
+              </tr>
+            </thead>
             <tbody></tbody>
           </table>
         </div>
         <p class="preview-more" id="preview-more"></p>
       </div>
-
-      <p class="sample"><a href="sample-appointments-EXAMPLE.csv" download>下載示例 CSV（虛構資料）</a></p>
     </section>
 
     <!-- 2. Template -->
@@ -74,9 +85,11 @@
     </section>
 
     <footer class="foot">
-      <p>私人預覽版 · 資料只留喺瀏覽器，關閉或重新載入頁面後，上載嘅名單就會清除。</p>
+      <p>私人預覽版 · 圖片同資料只留喺瀏覽器，關閉或重新載入頁面後就會清除。唔會發送 WhatsApp。</p>
     </footer>
   </main>
+  <script src="sw-register.js"></script>
+  <script src="tesseract/tesseract.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

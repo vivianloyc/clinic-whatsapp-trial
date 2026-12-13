@@ -84,6 +84,7 @@ code {
 
 /* Drop area */
 .drop {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -98,7 +99,6 @@ code {
 }
 .drop:hover, .drop.over { border-color: var(--moss); background: #f7f3ea; }
 .drop:focus-within { outline: 3px solid var(--cinnabar); outline-offset: 2px; }
-/* Native file control is visually hidden (some Chrome builds ignore opacity on it); the label opens the picker. */
 .drop input[type="file"] {
   position: absolute;
   width: 1px;
@@ -115,6 +115,35 @@ code {
 .drop-title { font-weight: 600; font-size: 1.08rem; }
 .drop-hint { color: var(--ink-soft); font-size: 0.88rem; line-height: 1.5; }
 
+.thumb-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin-top: 0.85rem;
+}
+.thumb {
+  width: 4.5rem;
+  height: 4.5rem;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  object-fit: cover;
+  background: var(--paper);
+}
+.thumb-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  max-width: 5rem;
+}
+.thumb-name {
+  font-size: 0.72rem;
+  color: var(--ink-soft);
+  text-align: center;
+  word-break: break-all;
+  line-height: 1.25;
+}
+
 .msg { margin: 0.7rem 0 0; min-height: 0; }
 .msg:empty { margin: 0; }
 .msg.ok { color: var(--moss); }
@@ -127,24 +156,61 @@ code {
 }
 .msg.warn { color: #7a5410; }
 
-/* Preview table */
+/* Preview / editable table */
 .preview { margin-top: 0.9rem; }
-.preview-title { margin: 0 0 0.4rem; font-weight: 600; }
+.preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.4rem;
+}
+.preview-title { margin: 0; font-weight: 600; }
 .table-scroll { overflow-x: auto; }
 table.rows { width: 100%; border-collapse: collapse; font-size: 0.98rem; }
 table.rows th, table.rows td {
   text-align: left;
   padding: 0.42rem 0.45rem;
   border-bottom: 1px solid var(--line);
-  vertical-align: top;
+  vertical-align: middle;
+}
+table.rows th { color: var(--ink-soft); font-weight: 600; white-space: nowrap; }
+table.rows td.num { color: var(--ink-soft); white-space: nowrap; }
+table.rows td.source {
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+  max-width: 7rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
-table.rows th { color: var(--ink-soft); font-weight: 600; }
-table.rows td.num { color: var(--ink-soft); }
+table.editable input.cell {
+  width: 100%;
+  min-width: 5.5rem;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  font-size: 0.95rem;
+}
+table.editable input.cell:focus {
+  outline: none;
+  border-color: var(--moss);
+  box-shadow: 0 0 0 2px rgba(44, 74, 67, 0.15);
+}
+.row-remove {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--cinnabar);
+  border-radius: 999px;
+  padding: 0.2rem 0.7rem;
+  font-size: 0.85rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.row-remove:hover { background: var(--cinnabar-soft); }
 .preview-more { margin: 0.4rem 0 0; color: var(--ink-soft); font-size: 0.9rem; }
 .preview-more:empty { display: none; }
-.sample { margin: 0.8rem 0 0; font-size: 0.92rem; }
-.sample a { color: var(--moss); }
 
 /* Template */
 .template {
@@ -194,6 +260,10 @@ table.rows td.num { color: var(--ink-soft); }
   cursor: pointer;
 }
 .primary:hover { background: #322b25; }
+.primary:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
 .primary:focus-visible { outline: 3px solid var(--cinnabar); outline-offset: 3px; }
 
 .status { min-height: 1.5rem; margin: 0.8rem 0 0; color: var(--moss); text-align: center; }
@@ -275,4 +345,37 @@ table.rows td.num { color: var(--ink-soft); }
   .template { font-size: 1.05rem; }
   .chip-plain { margin-left: 0; }
   table.rows th, table.rows td { padding: 0.38rem 0.35rem; font-size: 0.92rem; }
+  table.editable input.cell { min-width: 4.5rem; font-size: 0.9rem; }
+}
+
+@media (max-width: 520px) {
+  .table-scroll { overflow-x: visible; }
+  table.editable thead { display: none; }
+  table.editable,
+  table.editable tbody,
+  table.editable tr,
+  table.editable td { display: block; width: 100%; }
+  table.editable tr {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 0.55rem 0.7rem 0.7rem;
+    margin-bottom: 0.7rem;
+  }
+  table.editable td {
+    border-bottom: 0;
+    padding: 0.18rem 0;
+  }
+  table.editable td:nth-child(2)::before,
+  table.editable td:nth-child(3)::before,
+  table.editable td:nth-child(4)::before {
+    display: block;
+    font-size: 0.82rem;
+    color: var(--ink-soft);
+    margin-bottom: 0.12rem;
+  }
+  table.editable td:nth-child(2)::before { content: "病人姓名"; }
+  table.editable td:nth-child(3)::before { content: "電話"; }
+  table.editable td:nth-child(4)::before { content: "預約時間"; }
+  table.editable input.cell { min-width: 0; width: 100%; font-size: 1rem; }
+  table.editable td.source { max-width: none; white-space: normal; }
 }
