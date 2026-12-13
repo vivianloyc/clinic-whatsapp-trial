@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-HK">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="theme-color" content="#f4efe6">
+  <title>預約提醒 · 安豐中醫</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="wrap">
+    <header class="masthead">
+      <p class="eyebrow">安豐中醫 · 診前準備</p>
+      <h1>預約提醒</h1>
+      <p class="for-whom">上載預約名單，產生每個病人嘅 WhatsApp 提醒訊息。所有資料只喺你部機嘅瀏覽器處理，唔會傳去任何伺服器。</p>
+    </header>
+
+    <!-- 1. Upload -->
+    <section class="panel upload-panel" aria-labelledby="step1-title">
+      <p class="step-label">第一步</p>
+      <h2 id="step1-title">上載預約名單（CSV）</h2>
+      <p class="lead">CSV 要有三欄：病人姓名、電話、預約時間。第一行係欄位名。</p>
+
+      <label class="drop" id="drop" for="csv-file">
+        <input type="file" id="csv-file" accept=".csv,text/csv,text/plain" aria-describedby="upload-hint">
+        <span class="drop-title" id="drop-title">撳呢度揀 CSV 檔，或者將檔案拖入嚟</span>
+        <span class="drop-hint" id="upload-hint">支援欄位名：姓名／病人姓名／name、電話／電話號碼／phone、預約時間／時間／time／appointment</span>
+      </label>
+
+      <p class="msg" id="upload-msg" role="status" aria-live="polite"></p>
+
+      <div class="preview" id="preview" hidden>
+        <p class="preview-title" id="preview-title"></p>
+        <div class="table-scroll">
+          <table class="rows" id="preview-table">
+            <thead><tr><th>#</th><th>病人姓名</th><th>電話</th><th>預約時間</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p class="preview-more" id="preview-more"></p>
+      </div>
+
+      <p class="sample"><a href="sample-appointments-EXAMPLE.csv" download>下載示例 CSV（虛構資料）</a></p>
+    </section>
+
+    <!-- 2. Template -->
+    <section class="panel template-panel" aria-labelledby="step2-title">
+      <p class="step-label">第二步</p>
+      <h2 id="step2-title">提醒訊息範本</h2>
+      <p class="lead">用 <code>{姓名}</code> 代表病人姓名，<code>{時間}</code> 代表預約時間。</p>
+      <textarea class="template" id="template" rows="4" spellcheck="false" aria-label="提醒訊息範本"></textarea>
+      <div class="chips" aria-label="插入欄位">
+        <button type="button" class="chip" data-insert="{姓名}">插入 {姓名}</button>
+        <button type="button" class="chip" data-insert="{時間}">插入 {時間}</button>
+        <button type="button" class="chip chip-plain" id="reset-template">還原預設範本</button>
+      </div>
+    </section>
+
+    <!-- 3. Generate -->
+    <div class="actions">
+      <button class="primary" id="generate" type="button">產生提醒訊息</button>
+    </div>
+    <p class="status" id="status" role="status" aria-live="polite"></p>
+
+    <section class="results" id="results" hidden aria-labelledby="results-title">
+      <div class="results-head">
+        <h2 id="results-title">提醒訊息</h2>
+        <button type="button" class="copy copy-all" id="copy-all">複製全部</button>
+      </div>
+      <p class="lead">撳每張卡嘅「複製」，然後喺 WhatsApp 貼上傳送。呢個工具唔會自動發送任何訊息。</p>
+      <div id="cards"></div>
+    </section>
+
+    <footer class="foot">
+      <p>私人預覽版 · 資料只留喺瀏覽器，關閉或重新載入頁面後，上載嘅名單就會清除。</p>
+    </footer>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
