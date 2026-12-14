@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob: 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; form-action 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob: 'wasm-unsafe-eval' 'unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' data:; form-action 'none'; base-uri 'none'">
   <meta name="theme-color" content="#f4efe6">
   <title>預約提醒 · 安豐中醫</title>
   <link rel="stylesheet" href="styles.css">
@@ -14,23 +14,23 @@
     <header class="masthead">
       <p class="eyebrow">安豐中醫 · 診前準備</p>
       <h1>預約提醒</h1>
-      <p class="for-whom">上載預約截圖（JPEG／PNG），喺瀏覽器讀取病人姓名、電話同預約時間，再產生 WhatsApp 提醒訊息。所有圖片同資料只喺你部機處理，唔會傳去任何伺服器。</p>
+      <p class="for-whom">上載診所日曆／預約截圖，喺瀏覽器用 PP-OCR（繁體）讀取病人同時間，再產生 WhatsApp 提醒。圖片同資料只喺你部機處理，唔會傳去任何伺服器。</p>
     </header>
 
-    <!-- 1. Upload images -->
     <section class="panel upload-panel" aria-labelledby="step1-title">
       <p class="step-label">第一步</p>
       <h2 id="step1-title">上載預約截圖</h2>
-      <p class="lead">支援一張或多張 JPEG／PNG。相入面應清楚顯示病人姓名、電話同預約日期時間。辨識後可喺表格改正。</p>
+      <p class="lead">支援 JPEG／PNG／WebP（若瀏覽器可解碼亦會嘗試 HEIC）。日曆截圖會讀日期、每張卡嘅開始時間同姓名；PN 編號唔會當成電話。日曆通常冇電話，請喺表格補上。</p>
 
       <label class="drop" id="drop" for="image-files">
-        <input type="file" id="image-files" accept="image/jpeg,image/png,.jpg,.jpeg,.png" multiple aria-describedby="upload-hint">
+        <input type="file" id="image-files" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif" multiple aria-describedby="upload-hint">
         <span class="drop-title" id="drop-title">撳呢度揀一張或多張圖片，或者拖入嚟</span>
-        <span class="drop-hint" id="upload-hint">只接受 JPEG／PNG。辨識用本地 OCR，圖片唔會上傳。</span>
+        <span class="drop-hint" id="upload-hint">本機 PP-OCR 繁體辨識。第一次要載入模型，可能要一分鐘。</span>
       </label>
 
       <div class="thumb-list" id="thumb-list" hidden></div>
       <p class="msg" id="upload-msg" role="status" aria-live="polite"></p>
+      <p class="engine-note" id="engine-note"></p>
 
       <div class="preview" id="preview" hidden>
         <div class="preview-head">
@@ -56,7 +56,6 @@
       </div>
     </section>
 
-    <!-- 2. Template -->
     <section class="panel template-panel" aria-labelledby="step2-title">
       <p class="step-label">第二步</p>
       <h2 id="step2-title">提醒訊息範本</h2>
@@ -69,7 +68,6 @@
       </div>
     </section>
 
-    <!-- 3. Generate -->
     <div class="actions">
       <button class="primary" id="generate" type="button">產生提醒訊息</button>
     </div>
@@ -85,11 +83,14 @@
     </section>
 
     <footer class="foot">
-      <p>私人預覽版 · 圖片同資料只留喺瀏覽器，關閉或重新載入頁面後就會清除。唔會發送 WhatsApp。</p>
+      <p>PP-OCR 繁體（ONNX）只喺瀏覽器跑 · 圖片同資料只留喺瀏覽器 · 唔會發送 WhatsApp</p>
     </footer>
   </main>
-  <script src="sw-register.js"></script>
-  <script src="tesseract/tesseract.min.js"></script>
-  <script src="app.js"></script>
+
+  <!-- OpenCV + ONNX Runtime bundled locally (models stay local; patient images never uploaded) -->
+  <script src="sw-cleanup.js"></script>
+  <script src="vendor/opencv.js"></script>
+  <script src="vendor/ort/ort.min.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>
